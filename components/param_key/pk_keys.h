@@ -21,8 +21,11 @@ constexpr size_t MAX_ACTIVE_KEYS = 4;
 class Keys {
  public:
   using SendFn = std::function<void(const std::vector<uint8_t> &)>;
+  using LocalFn = std::function<void(KeyEvent, const char *)>;
 
   void set_sender(SendFn send) { this->send_ = std::move(send); }
+  // Called with every event before it's sent, for what the remote does on its own (the list cursor).
+  void set_local(LocalFn local) { this->local_ = std::move(local); }
 
   void down(const char *name, uint32_t now) {
     this->last_activity = now;
@@ -90,6 +93,8 @@ class Keys {
   };
 
   void emit_(KeyEvent event, const char *name) {
+    if (this->local_)
+      this->local_(event, name);
     auto packet = header('K');
     packet.push_back(this->seq_++);
     packet.push_back(event);
@@ -101,6 +106,7 @@ class Keys {
   Active active_[MAX_ACTIVE_KEYS];
   uint8_t seq_{0};
   SendFn send_;
+  LocalFn local_;
 };
 
 inline Keys keys;

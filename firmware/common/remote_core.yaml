@@ -72,6 +72,7 @@ esphome:
             link.set_channel = [](uint8_t channel) { id(espnow_radio).set_channel_from_action(channel); };
             link.begin(millis());
             pk::keys.set_sender([](const std::vector<uint8_t> &packet) { pk::link.send_key(packet, millis()); });
+            pk::keys.set_local([](pk::KeyEvent event, const char *name) { pk::ui.local_key(event, name, millis()); });
             pk::keys.last_activity = millis();
         - light.turn_on:
             id: backlight
