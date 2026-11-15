@@ -70,9 +70,11 @@ is pressed (or repeats), when the move can't scroll the window. HA's rule is tha
 up and down move the cursor one item, stopping at the ends, and the window starts
 at `max(0, min(cursor - 2, items - 6))`. So no move scrolls when fewer than 6 items
 are shown, and with 6 shown only a move from the third row can. HA's `L` for each
-key then confirms it. Until the reply to the last key is in, the remote keeps its
-own highlight, so a late reply can't pull it back, and it ignores an exact copy of
-the last `L` (the bridge's answer to a hello). After 1 s with a reply missing, it
+key then confirms it. While it waits, the remote takes the rows' text from any `L`
+of the same list but keeps its own highlight, until an `L` has the same cursor as
+the remote. Otherwise an earlier key's reply, a redraw HA sends when a row's state
+changes, or the bridge's cached copy (its answer to a hello) would pull the
+highlight back. If 1 s passes after the last key without a match, the remote
 shows HA's last `L` as sent. If HA's list ever moves the cursor
 differently, the remote must change with it. The bridge caches the last `S` or `L` packet, the last `B`
 packet and the last `C` packet, for each remote (see the `*_for` actions), to answer `H`. The remote keeps the settings from

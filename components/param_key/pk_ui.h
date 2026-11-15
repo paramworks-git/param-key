@@ -115,24 +115,22 @@ struct Ui {
 
  protected:
   void list_packet_(const std::vector<std::string> &f) {
-    // The bridge resends its cached screen with every hello (each wake, each battery reading). While
-    // the remote waits for HA, an exact copy of the last list is that resend, not an answer to a key:
-    // every answer to a move changes the cursor.
-    if (this->pending_ > 0 && f == this->last_list_)
-      return;
     bool same = this->list_shown_ && field(f, 0) == field(this->last_list_, 0) &&
                 field(f, 1) == field(this->last_list_, 1) && f.size() == this->last_list_.size();
     this->last_list_ = f;
     if (same && this->pending_ > 0) {
-      // A reply to a key the remote already moved for. Until the last one is in, keep the
-      // remote's highlight so an earlier reply can't pull it back; take the rows' text.
-      this->pending_--;
-      if (this->pending_ > 0) {
-        int keep = this->cursor_;
-        this->show_list_(f);
+      // While the remote waits for HA to confirm its move, the same list with another cursor isn't
+      // that answer: it's an earlier key's answer, a redraw HA sent because a row's state changed,
+      // or the bridge's cached copy (sent with every hello). Take the rows' text, keep the
+      // highlight. HA's list with the remote's cursor confirms the move; if it never comes,
+      // tick() shows HA's last list after SETTLE_MS.
+      int keep = this->cursor_;
+      this->show_list_(f);
+      if (this->cursor_ == keep)
+        this->pending_ = 0;
+      else
         this->show_cursor_(keep);
-        return;
-      }
+      return;
     }
     this->pending_ = 0;
     this->show_list_(f);
