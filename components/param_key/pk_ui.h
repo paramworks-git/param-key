@@ -32,7 +32,7 @@ struct Ui {
   lv_obj_t *rows[LIST_ROWS]{};
   uint32_t msg_until{0};
 
-  static constexpr uint32_t SETTLE_MS = 400;
+  static constexpr uint32_t SETTLE_MS = 1000;
 
   static const std::string &field(const std::vector<std::string> &f, size_t i) {
     static const std::string EMPTY;
@@ -115,6 +115,11 @@ struct Ui {
 
  protected:
   void list_packet_(const std::vector<std::string> &f) {
+    // The bridge resends its cached screen with every hello (each wake, each battery reading). While
+    // the remote waits for HA, an exact copy of the last list is that resend, not an answer to a key:
+    // every answer to a move changes the cursor.
+    if (this->pending_ > 0 && f == this->last_list_)
+      return;
     bool same = this->list_shown_ && field(f, 0) == field(this->last_list_, 0) &&
                 field(f, 1) == field(this->last_list_, 1) && f.size() == this->last_list_.size();
     this->last_list_ = f;
