@@ -1,0 +1,349 @@
+# PARAM KEY, PCB v2 (hardware/pcb): ESP32-S3-MINI-1-N4R2, 2.0" 240x320
+# ST7789 panel (HS20HS072RX), 20 keys on their own GPIOs, LIS2DH12 accelerometer,
+# MAX17048 fuel gauge, side-looking SFH 4045N IR LED, TSOP75238 38 kHz IR receiver,
+# TP4054 charger with load sharing, and VBUS sense on GPIO1 (RTC wake on USB-C).
+# Pin map: hardware/pcb/gen/design.py.
+#
+# Sleep & Power:
+#   - Normal sleep: enters deep sleep after idle timeout. Wakes on pick-up (LIS2DH12)
+#     or any key on GPIO0-18, or plugging in USB-C (GPIO1).
+#   - Child Mode / Travel Lock (Shipping Mode): holds Power + Back for 3s (or set
+#     at factory). Accelerometer is powered down; keys are locked. Wakes ONLY when
+#     plugged into USB-C (GPIO1 HIGH) or holding Power for 5s.
+#
+# Recovery: hold home (GPIO0) while pressing reset (or plugging in USB) for the
+# ROM bootloader.
+
+substitutions:
+  name: param-key-remote-v2
+  sleep_timeout_ms: "30000"
+
+esphome:
+  name: ${name}
+  friendly_name: PARAM KEY v2
+  platformio_options:
+    board_build.flash_mode: qio
+  on_boot:
+    - priority: 900
+      then:
+        - lambda: |-
+            auto cause = esp_sleep_get_wakeup_cause();
+            bool usb_connected = (gpio_get_level(GPIO_NUM_1) == 1);
+            if (id(pk_locked)) {
+              if (usb_connected || cause == ESP_SLEEP_WAKEUP_EXT0) {
+                id(pk_locked) = false;
+                ESP_LOGI("param_key", "Child/Shipping lock cleared by USB-C connection");
+              } else if (cause == ESP_SLEEP_WAKEUP_EXT1) {
+                uint64_t mask = esp_sleep_get_ext1_wakeup_status();
+                if (mask & (1ULL << 2)) {
+                  // Power key held: check if held for 5 seconds to unlock
+                  uint32_t t0 = millis();
+                  bool held = true;
+                  while (millis() - t0 < 5000) {
+                    if (gpio_get_level(GPIO_NUM_2) != 0) {
+                      held = false;
+                      break;
+                    }
+                    delay(20);
+                  }
+                  if (held) {
+                    id(pk_locked) = false;
+                    ESP_LOGI("param_key", "Child/Shipping lock cleared by 5s Power hold");
+                  } else {
+                    ESP_LOGI("param_key", "Brief bump in locked mode; re-entering sleep");
+                    rtc_gpio_pullup_dis(GPIO_NUM_1);
+                    rtc_gpio_pulldown_en(GPIO_NUM_1);
+                    esp_sleep_enable_ext0_wakeup(GPIO_NUM_1, 1);
+                    esp_sleep_enable_ext1_wakeup(1ULL << 2, ESP_EXT1_WAKEUP_ANY_LOW);
+                    esp_deep_sleep_start();
+                  }
+                } else {
+                  ESP_LOGI("param_key", "Non-power wake in locked mode; re-entering sleep");
+                  rtc_gpio_pullup_dis(GPIO_NUM_1);
+                  rtc_gpio_pulldown_en(GPIO_NUM_1);
+                  esp_sleep_enable_ext0_wakeup(GPIO_NUM_1, 1);
+                  esp_sleep_enable_ext1_wakeup(1ULL << 2, ESP_EXT1_WAKEUP_ANY_LOW);
+                  esp_deep_sleep_start();
+                }
+              }
+            }
+    - priority: 800
+      then:
+        - lambda: |-
+            rtc_gpio_deinit(GPIO_NUM_21);
+            gpio_set_direction(GPIO_NUM_21, GPIO_MODE_INPUT);
+            uint8_t who = 0;
+            bool found = id(accel).read_byte(0x0F, &who) && who == 0x33;  // WHO_AM_I
+            pk::wake_diag = (found ? 1 : 0) | (gpio_get_level(GPIO_NUM_21) ? 2 : 0);
+            ESP_LOGI("param_key", "Accelerometer %s (0x%02X), ACC_INT %s", found ? "found" : "missing", who,
+                     gpio_get_level(GPIO_NUM_21) ? "high" : "low");
+            auto w = [](uint8_t reg, uint8_t val) { id(accel).write_byte(reg, val); };
+            w(0x20, 0x2F);  // CTRL_REG1: 10 Hz, low-power mode, XYZ on
+            w(0x21, 0x01);  // CTRL_REG2: high-pass filter on INT1 (ignore gravity)
+            w(0x22, 0x40);  // CTRL_REG3: IA1 interrupt on INT1
+            w(0x23, 0x00);  // CTRL_REG4: +-2 g
+            w(0x25, 0x02);  // CTRL_REG6: interrupts active low
+            w(0x32, 0x06);  // INT1_THS: ~100 mg
+            w(0x33, 0x00);  // INT1_DURATION
+            uint8_t dummy;
+            id(accel).read_byte(0x26, &dummy);  // REFERENCE: reset the filter
+            w(0x30, 0x2A);  // INT1_CFG: X/Y/Z high events, OR
+    - priority: -200
+      then:
+        - lambda: |-
+            if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_EXT1)
+              return;
+            uint64_t mask = esp_sleep_get_ext1_wakeup_status();
+            ESP_LOGI("param_key", "Woke on EXT1, mask 0x%llx", (unsigned long long) mask);
+            if ((mask & (1ULL << 21)) || __builtin_popcountll(mask) != 1)
+              return;
+            static const struct { int gpio; const char *key; } KEYS[] = {
+              {0, "home"}, {2, "power"}, {3, "ok"}, {4, "up"}, {5, "down"}, {6, "left"}, {7, "right"},
+              {8, "back"}, {9, "vol_up"}, {10, "vol_down"}, {11, "mute"}, {12, "play"}, {13, "rew"},
+              {14, "settings"}, {15, "h1"}, {16, "h2"}, {17, "h3"}, {18, "h4"}};
+            for (auto &k : KEYS) {
+              if (!(mask & (1ULL << k.gpio)) || gpio_get_level((gpio_num_t) k.gpio) == 0)
+                continue;
+              uint32_t now = millis();
+              pk::keys.down(k.key, now);
+              pk::keys.up(k.key, now);
+            }
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 4MB
+  cpu_frequency: 160MHZ
+  framework:
+    type: esp-idf
+
+psram:
+  mode: quad
+  speed: 80MHz
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+packages:
+  core: !include common/remote_core.yaml
+  k_home: !include {file: common/key_gpio.yaml, vars: {key: home, pin: GPIO0, share: "true"}}
+  k_power: !include {file: common/key_gpio.yaml, vars: {key: power, pin: GPIO2, share: "true"}}
+  k_ok: !include {file: common/key_gpio.yaml, vars: {key: ok, pin: GPIO3, share: "true"}}
+  k_up: !include {file: common/key_gpio.yaml, vars: {key: up, pin: GPIO4, share: "true"}}
+  k_down: !include {file: common/key_gpio.yaml, vars: {key: down, pin: GPIO5, share: "true"}}
+  k_left: !include {file: common/key_gpio.yaml, vars: {key: left, pin: GPIO6, share: "true"}}
+  k_right: !include {file: common/key_gpio.yaml, vars: {key: right, pin: GPIO7, share: "true"}}
+  k_back: !include {file: common/key_gpio.yaml, vars: {key: back, pin: GPIO8, share: "true"}}
+  k_vol_up: !include {file: common/key_gpio.yaml, vars: {key: vol_up, pin: GPIO9, share: "true"}}
+  k_vol_down: !include {file: common/key_gpio.yaml, vars: {key: vol_down, pin: GPIO10, share: "true"}}
+  k_mute: !include {file: common/key_gpio.yaml, vars: {key: mute, pin: GPIO11, share: "true"}}
+  k_play: !include {file: common/key_gpio.yaml, vars: {key: play, pin: GPIO12, share: "true"}}
+  k_rew: !include {file: common/key_gpio.yaml, vars: {key: rew, pin: GPIO13, share: "true"}}
+  k_fwd: !include {file: common/key_gpio.yaml, vars: {key: fwd, pin: GPIO43, share: "false"}}
+  k_h1: !include {file: common/key_gpio.yaml, vars: {key: h1, pin: GPIO15, share: "true"}}
+  k_h2: !include {file: common/key_gpio.yaml, vars: {key: h2, pin: GPIO16, share: "true"}}
+  k_h3: !include {file: common/key_gpio.yaml, vars: {key: h3, pin: GPIO17, share: "true"}}
+  k_h4: !include {file: common/key_gpio.yaml, vars: {key: h4, pin: GPIO18, share: "true"}}
+  k_settings: !include {file: common/key_gpio.yaml, vars: {key: settings, pin: GPIO14, share: "true"}}
+  k_stop: !include {file: common/key_gpio.yaml, vars: {key: stop, pin: GPIO44, share: "false"}}
+
+i2c:
+  sda: GPIO39
+  scl: GPIO40
+  frequency: 400kHz
+  id: i2c_bus
+
+i2c_device:
+  - id: accel
+    address: 0x18
+    i2c_id: i2c_bus
+  - id: fuel_gauge
+    address: 0x36
+    i2c_id: i2c_bus
+
+spi:
+  clk_pin: GPIO33
+  mosi_pin: GPIO34
+
+display:
+  - platform: mipi_spi
+    id: pk_display
+    model: ST7789V
+    dimensions:
+      width: 240
+      height: 320
+    cs_pin: GPIO35
+    dc_pin: GPIO36
+    # v2 panel resets via R17/C14 on VLCD, no GPIO reset_pin needed
+    enable_pin:
+      number: GPIO38
+      inverted: true
+    invert_colors: true
+    color_order: RGB
+    data_rate: 40MHz
+    auto_clear_enabled: false
+    update_interval: never
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin:
+      number: GPIO45
+      ignore_strapping_warning: true
+    frequency: 20kHz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 0s
+    gamma_correct: 1.0
+
+# IR Transmitter: OSRAM SFH 4045N pulsed at 18 ohm from VSYS
+remote_transmitter:
+  id: ir_tx
+  pin:
+    number: GPIO46
+    ignore_strapping_warning: true
+  carrier_duty_percent: 33%
+  non_blocking: true
+
+# IR Receiver: TSOP75238 (38 kHz) on GPIO37, powered from VLCD
+remote_receiver:
+  id: ir_rx
+  pin:
+    number: GPIO37
+    inverted: true
+  dump:
+    - raw
+    - nec
+    - samsung
+    - sony
+    - rc5
+    - rc6
+
+globals:
+  - id: pk_locked
+    type: bool
+    restore_value: true
+    initial_value: "false"
+
+sensor:
+  - platform: template
+    id: battery_voltage
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+    update_interval: 60s
+    lambda: |-
+      uint8_t buf[2];
+      if (id(fuel_gauge).read_bytes(0x02, buf, 2)) {
+        uint16_t raw = (buf[0] << 8) | buf[1];
+        return (raw * 78.125e-6f);
+      }
+      return NAN;
+    on_value:
+      - component.update: battery_level
+
+  - platform: template
+    id: battery_level
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: |-
+      uint8_t buf[2];
+      if (id(fuel_gauge).read_bytes(0x04, buf, 2)) {
+        uint16_t raw = (buf[0] << 8) | buf[1];
+        float pct = (raw >> 8) + (raw & 0xFF) / 256.0f;
+        return clamp(pct, 0.0f, 100.0f);
+      }
+      return NAN;
+
+binary_sensor:
+  - platform: gpio
+    id: charging
+    pin:
+      number: GPIO41
+      inverted: true
+      mode: input
+
+  - platform: gpio
+    id: vbus_present
+    pin:
+      number: GPIO1
+      mode: input
+
+deep_sleep:
+  id: sleeper
+  esp32_ext1_wakeup:
+    mode: ANY_LOW
+    pins:
+      - {number: GPIO0, allow_other_uses: true}
+      - {number: GPIO2, allow_other_uses: true}
+      - {number: GPIO3, allow_other_uses: true}
+      - {number: GPIO4, allow_other_uses: true}
+      - {number: GPIO5, allow_other_uses: true}
+      - {number: GPIO6, allow_other_uses: true}
+      - {number: GPIO7, allow_other_uses: true}
+      - {number: GPIO8, allow_other_uses: true}
+      - {number: GPIO9, allow_other_uses: true}
+      - {number: GPIO10, allow_other_uses: true}
+      - {number: GPIO11, allow_other_uses: true}
+      - {number: GPIO12, allow_other_uses: true}
+      - {number: GPIO13, allow_other_uses: true}
+      - {number: GPIO14, allow_other_uses: true}
+      - {number: GPIO15, allow_other_uses: true}
+      - {number: GPIO16, allow_other_uses: true}
+      - {number: GPIO17, allow_other_uses: true}
+      - {number: GPIO18, allow_other_uses: true}
+      - GPIO21
+
+script:
+  - id: pk_ir
+    mode: queued
+    max_runs: 4
+    parameters:
+      carrier: int
+      timings: int[]
+    then:
+      - remote_transmitter.transmit_raw:
+          transmitter_id: ir_tx
+          carrier_frequency: !lambda return carrier;
+          code: !lambda return std::vector<int32_t>(timings.begin(), timings.end());
+
+  - id: pk_sleep
+    mode: single
+    then:
+      - if:
+          condition:
+            binary_sensor.is_off: charging
+          then:
+            - light.turn_off:
+                id: backlight
+                transition_length: 0s
+            - lambda: |-
+                esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+                for (int gpio = 0; gpio <= 18; gpio++) {
+                  if (gpio == 1) // VBUS_SENSE, not a key
+                    continue;
+                  rtc_gpio_pullup_en(static_cast<gpio_num_t>(gpio));
+                  rtc_gpio_pulldown_dis(static_cast<gpio_num_t>(gpio));
+                }
+                // VBUS_SENSE on GPIO1: arm wake on USB-C insertion (HIGH)
+                rtc_gpio_pullup_dis(GPIO_NUM_1);
+                rtc_gpio_pulldown_en(GPIO_NUM_1);
+                esp_sleep_enable_ext0_wakeup(GPIO_NUM_1, 1);
+
+                if (id(pk_locked)) {
+                  // Child / Shipping Mode: power down accelerometer
+                  id(accel).write_byte(0x20, 0x00);
+                  rtc_gpio_pullup_dis(GPIO_NUM_21);
+                  rtc_gpio_pulldown_dis(GPIO_NUM_21);
+                  // Wake only on Power key (GPIO2) or USB-C (ext0)
+                  esp_sleep_enable_ext1_wakeup(1ULL << 2, ESP_EXT1_WAKEUP_ANY_LOW);
+                } else {
+                  // Normal mode: ACC_INT push-pull
+                  rtc_gpio_pullup_dis(GPIO_NUM_21);
+                  rtc_gpio_pulldown_dis(GPIO_NUM_21);
+                }
+            - deep_sleep.enter: sleeper
