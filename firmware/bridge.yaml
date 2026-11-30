@@ -17,7 +17,7 @@ substitutions:
   name: param-key-bridge
   friendly_name: PARAM KEY bridge
   board: esp32dev
-  version: "0.3.2"
+  version: "0.3.3"
   # Where the param_key component comes from. Builds from a checkout of this
   # repository pass -s pk_component ../components (build.sh does).
   pk_component: github://paramworks-git/param-key@v${version}
