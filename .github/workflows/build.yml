@@ -25,6 +25,7 @@ jobs:
           - {target: bridge-esp32, config: bridge.yaml, board: esp32dev}
           - {target: bridge-esp32-s3, config: bridge.yaml, board: esp32-s3-devkitc-1}
           - {target: bridge-esp32-c3, config: bridge.yaml, board: esp32-c3-devkitm-1}
+          - {target: remote-v2, config: remote-v2.yaml, board: ""}
           - {target: remote-v1, config: remote-v1.yaml, board: ""}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = "paramworks-git/param-key"
 CONFIGS = [ROOT / "firmware" / "bridge.yaml", ROOT / "firmware" / "common" / "remote_core.yaml"]
 BRIDGES = [("ESP32", "bridge-esp32"), ("ESP32-S3", "bridge-esp32-s3"), ("ESP32-C3", "bridge-esp32-c3")]
-REMOTES = [("ESP32-S3", "remote-v1")]
+# (chip, image, board revision): one install manifest each, v2 first.
+REMOTES = [("ESP32-S3", "remote-v2", "v2"), ("ESP32-S3", "remote-v1", "v1")]
 
 
 def config_version(path: Path) -> str:
@@ -49,7 +50,7 @@ def site(tag: str, images: Path, out: Path) -> None:
     shutil.copytree(ROOT / "site", out)
     fw = out / "firmware"
     fw.mkdir()
-    for target in [t for _, t in BRIDGES + REMOTES]:
+    for target in [t for _, t in BRIDGES] + [t for _, t, _ in REMOTES]:
         for kind in ("factory", "ota"):
             src = images / f"{target}.{kind}.bin"
             if not src.is_file():
@@ -76,15 +77,17 @@ def site(tag: str, images: Path, out: Path) -> None:
     }
     # The remote has no Wi-Fi, so the installer can't recognise an update and treats
     # every install as new: ask before erasing (erasing unpairs it).
-    remote = {
-        "name": "PARAM KEY remote (v1)",
-        "version": version,
-        "new_install_prompt_erase": True,
-        "new_install_improv_wait_time": 0,
-        "builds": [{"chipFamily": chip, "parts": [{"path": f"{t}.factory.bin", "offset": 0}]} for chip, t in REMOTES],
-    }
+    # v1 and v2 boards use GPIO1 differently, so each has its own manifest and button.
     (fw / "bridge.manifest.json").write_text(json.dumps(bridge, indent=2) + "\n")
-    (fw / "remote-v1.manifest.json").write_text(json.dumps(remote, indent=2) + "\n")
+    for chip, t, rev in REMOTES:
+        remote = {
+            "name": f"PARAM KEY remote ({rev})",
+            "version": version,
+            "new_install_prompt_erase": True,
+            "new_install_improv_wait_time": 0,
+            "builds": [{"chipFamily": chip, "parts": [{"path": f"{t}.factory.bin", "offset": 0}]}],
+        }
+        (fw / f"{t}.manifest.json").write_text(json.dumps(remote, indent=2) + "\n")
     page = out / "index.html"
     page.write_text(page.read_text().replace("{{VERSION}}", version).replace("{{RELEASE_URL}}", release_url))
     for f in sorted(out.rglob("*")):

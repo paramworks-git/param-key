@@ -38,10 +38,10 @@ scripts. An IR blaster covers the gear HA can't reach.
 
 | | |
 |---|---|
-| Remote v1 | In daily use |
-| Remote v2 | Boards in fab: fuel gauge, IR receiver, proper charge termination, sturdier case (FEA-checked). Its firmware follows the boards |
+| Remote v2 | Boards built and tested: keys, screen, IR, wake, charging and fuel gauge. Sturdier case (FEA-checked) |
+| Remote v1 | Early boards only, still supported |
 | HACS integration ([param-key-homeassistant](https://github.com/paramworks-git/param-key-homeassistant)) | Bridges, pairing, IR, menus from labels, battery and settings. Next: a guided media setup |
-| IR learning | With v2: the receiver is on the board, the learning software comes next |
+| IR learning | The receiver is on v2, the learning software comes next |
 | Room awareness | Next: one bridge per room, and the remote switches layout to the nearest one |
 
 ## How it works

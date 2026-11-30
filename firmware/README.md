@@ -41,7 +41,8 @@ paired in Home Assistant. Packet formats, pairing and event fields: [docs/protoc
 | Path | What |
 |---|---|
 | `bridge.yaml` | The bridge, as released: one file, any ESP32 (pass `board`) |
-| `remote-v1.yaml` | The remote, PCB v1 |
+| `remote-v2.yaml` | The remote, PCB v2 |
+| `remote-v1.yaml` | The remote, PCB v1 (early boards) |
 | `common/remote_core.yaml`, `common/key_gpio.yaml` | Board-independent remote logic, one key |
 | `../components/param_key/` | ESPHome external component: the link, crypto, pairing and screen helpers (C++), and the mbedtls options they need |
 | `tests/` | Host tests: link crypto and IR codec against a Python reference |
@@ -59,7 +60,7 @@ Everything runs in Docker, with a pinned ESPHome. If the Docker daemon runs on a
 ./build.sh config bridge.yaml                                  # validate
 ./build.sh compile bridge.yaml                                 # classic ESP32
 ./build.sh -s board esp32-s3-devkitc-1 compile bridge.yaml     # or esp32-c3-devkitm-1
-./build.sh compile remote-v1.yaml
+./build.sh compile remote-v2.yaml                              # or remote-v1.yaml
 ./tests/run.sh                                                 # crypto and IR codec
 ```
 
@@ -87,9 +88,10 @@ wirelessly.
 ## Release
 
 Tag `vX.Y.Z` on `main`, matching `version` in both configs. GitHub Actions
-(`.github/workflows/release.yml`) builds the bridge for ESP32, ESP32-S3 and ESP32-C3 and the v1
-remote, attaches the images to a GitHub Release, and publishes the install page with
-`firmware/bridge.manifest.json` and `firmware/remote-v1.manifest.json`. Bridges in HA pick up the
+(`.github/workflows/release.yml`) builds the bridge for ESP32, ESP32-S3 and ESP32-C3 and the v2
+and v1 remotes, attaches the images to a GitHub Release, and publishes the install page with
+`firmware/bridge.manifest.json`, `firmware/remote-v2.manifest.json` and
+`firmware/remote-v1.manifest.json`. Bridges in HA pick up the
 new version as an update; remotes are updated over USB from the install page. Every push and pull
 request builds everything and runs the tests (`ci.yml`).
 
